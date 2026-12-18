@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -215,6 +217,66 @@ func TestDetectMissingTestsCmdRun(t *testing.T) {
 		md := mdBuf.String()
 		if !strings.Contains(md, "MISSING (missing true, false)") || !strings.Contains(md, "MISSING (missing true -> false, false -> true)") {
 			t.Errorf("unexpected markdown bool output:\n%s", md)
+		}
+	})
+
+	t.Run("scopes-test-parsing-to-changed-services", func(t *testing.T) {
+		servicesDir := t.TempDir()
+		svcA := filepath.Join(servicesDir, "svc_a")
+		svcB := filepath.Join(servicesDir, "svc_b")
+		if err := os.MkdirAll(svcA, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(svcB, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// svc_a tests google_target_resource
+		if err := os.WriteFile(filepath.Join(svcA, "resource_target_test.go"), []byte(`package svc_a_test
+import (
+	"testing"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-provider-google-beta/google-beta/acctest"
+)
+func TestAccTarget(t *testing.T) {
+	acctest.VcrTest(t, resource.TestCase{
+		Steps: []resource.TestStep{{
+			Config: `+"`"+`
+resource "google_target_resource" "default" {
+  field_one = "val"
+}
+`+"`"+`,
+		}},
+	})
+}
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// svc_b has invalid Go syntax, which would error if readTestsForSchemaDiff parsed it.
+		if err := os.WriteFile(filepath.Join(svcB, "broken_test.go"), []byte(`not valid go syntax {{{`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		targetSD := diff.SchemaDiff{
+			"google_target_resource": {
+				Fields: map[string]diff.FieldDiff{
+					"field_one": {
+						New: &schema.Schema{Type: schema.TypeString, Optional: true},
+					},
+				},
+			},
+		}
+
+		tests, errs := readTestsForSchemaDiff(servicesDir, targetSD)
+		if len(errs) > 0 {
+			t.Fatalf("expected unrelated svc_b not to be parsed, got errors: %v", errs)
+		}
+		if len(tests) != 1 || tests[0].Name != "TestAccTarget" {
+			t.Fatalf("expected only TestAccTarget, got %#v", tests)
+		}
+
+		emptyTests, emptyErrs := readTestsForSchemaDiff(servicesDir, diff.SchemaDiff{})
+		if len(emptyErrs) > 0 || len(emptyTests) != 0 {
+			t.Fatalf("expected 0 tests and 0 errors for empty SchemaDiff, got tests=%v errs=%v", emptyTests, emptyErrs)
 		}
 	})
 }

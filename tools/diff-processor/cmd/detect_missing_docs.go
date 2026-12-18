@@ -38,10 +38,8 @@ type MissingDocsSummary struct {
 
 func newDetectMissingDocsCmd(rootOptions *rootOptions) *cobra.Command {
 	o := &detectMissingDocsOptions{
-		rootOptions: rootOptions,
-		computeSchemaDiff: func() diff.SchemaDiff {
-			return schemaDiff
-		},
+		rootOptions:       rootOptions,
+		computeSchemaDiff: getSchemaDiff,
 		computeDatasourceSchemaDiff: func() diff.SchemaDiff {
 			return diff.ComputeSchemaDiff(oldProvider.DatasourceMap(), newProvider.DatasourceMap())
 		},
@@ -59,21 +57,9 @@ func newDetectMissingDocsCmd(rootOptions *rootOptions) *cobra.Command {
 	return cmd
 }
 func (o *detectMissingDocsOptions) run(args []string) error {
-	schemaDiff := o.computeSchemaDiff()
-	detectedResources, err := detector.DetectMissingDocs(schemaDiff, args[0])
+	sum, err := detectMissingDocs(o.computeSchemaDiff(), o.computeDatasourceSchemaDiff(), args[0])
 	if err != nil {
 		return err
-	}
-
-	datasourceSchemaDiff := o.computeDatasourceSchemaDiff()
-	detectedDataSources, err := detector.DetectMissingDocsForDatasource(datasourceSchemaDiff, args[0])
-	if err != nil {
-		return err
-	}
-
-	sum := MissingDocsSummary{
-		Resource:   sortMissingDocDetails(detectedResources),
-		DataSource: sortMissingDocDetails(detectedDataSources),
 	}
 
 	if err := json.NewEncoder(o.stdout).Encode(sum); err != nil {
@@ -81,6 +67,23 @@ func (o *detectMissingDocsOptions) run(args []string) error {
 	}
 
 	return nil
+}
+
+func detectMissingDocs(sd, datasourceSD diff.SchemaDiff, repoPath string) (MissingDocsSummary, error) {
+	detectedResources, err := detector.DetectMissingDocs(sd, repoPath)
+	if err != nil {
+		return MissingDocsSummary{}, err
+	}
+
+	detectedDataSources, err := detector.DetectMissingDocsForDatasource(datasourceSD, repoPath)
+	if err != nil {
+		return MissingDocsSummary{}, err
+	}
+
+	return MissingDocsSummary{
+		Resource:   sortMissingDocDetails(detectedResources),
+		DataSource: sortMissingDocDetails(detectedDataSources),
+	}, nil
 }
 
 func sortMissingDocDetails(m map[string]detector.MissingDocDetails) []detector.MissingDocDetails {

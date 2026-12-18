@@ -79,12 +79,24 @@ func ReadAllTests(servicesDir string) ([]*Test, map[string]error) {
 	if err != nil {
 		return nil, map[string]error{servicesDir: err}
 	}
+	services := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		services = append(services, dir.Name())
+	}
+	return ReadTestsForServices(servicesDir, services)
+}
+
+// ReadTestsForServices reads acceptance tests only in the specified service
+// subdirectories of servicesDir. Non-existent service directories are skipped.
+func ReadTestsForServices(servicesDir string, services []string) ([]*Test, map[string]error) {
 	allTests := make([]*Test, 0)
 	allErrs := make(map[string]error)
-	for _, dir := range dirs {
-		servicePath := filepath.Join(servicesDir, dir.Name())
+	for _, service := range services {
+		servicePath := filepath.Join(servicesDir, service)
 		files, err := os.ReadDir(servicePath)
-		if err != nil {
+		if os.IsNotExist(err) {
+			continue
+		} else if err != nil {
 			return nil, map[string]error{servicePath: err}
 		}
 		var testFileNames []string
@@ -92,6 +104,9 @@ func ReadAllTests(servicesDir string) ([]*Test, map[string]error) {
 			if strings.HasSuffix(file.Name(), "_test.go") {
 				testFileNames = append(testFileNames, filepath.Join(servicePath, file.Name()))
 			}
+		}
+		if len(testFileNames) == 0 {
+			continue
 		}
 		serviceTests, serviceErrs := ReadTestFiles(testFileNames)
 		for fileName, err := range serviceErrs {

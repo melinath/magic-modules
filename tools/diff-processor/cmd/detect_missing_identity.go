@@ -21,11 +21,9 @@ type detectMissingIdentityOptions struct {
 
 func newDetectMissingIdentityCmd(rootOptions *rootOptions) *cobra.Command {
 	o := &detectMissingIdentityOptions{
-		rootOptions: rootOptions,
-		computeSchemaDiff: func() diff.SchemaDiff {
-			return schemaDiff
-		},
-		stdout: os.Stdout,
+		rootOptions:       rootOptions,
+		computeSchemaDiff: getSchemaDiff,
+		stdout:            os.Stdout,
 	}
 	return &cobra.Command{
 		Use:   "detect-missing-identity SERVICES_DIR",
@@ -39,16 +37,7 @@ func newDetectMissingIdentityCmd(rootOptions *rootOptions) *cobra.Command {
 }
 
 func (o *detectMissingIdentityOptions) run(args []string) error {
-	servicesDir := args[0]
-
-	// Get changed resources from schema diff
-	schemaDiff := o.computeSchemaDiff()
-	changedResources := make([]string, 0, len(schemaDiff))
-	for resourceName := range schemaDiff {
-		changedResources = append(changedResources, resourceName)
-	}
-
-	results, err := detector.DetectMissingIdentityCoverage(servicesDir, changedResources)
+	results, err := detectMissingIdentity(o.computeSchemaDiff(), args[0])
 	if err != nil {
 		return fmt.Errorf("error detecting missing identity coverage: %v", err)
 	}
@@ -56,4 +45,12 @@ func (o *detectMissingIdentityOptions) run(args []string) error {
 		return fmt.Errorf("error encoding json: %w", err)
 	}
 	return nil
+}
+
+func detectMissingIdentity(sd diff.SchemaDiff, servicesDir string) (map[string]*detector.MissingIdentityInfo, error) {
+	changedResources := make([]string, 0, len(sd))
+	for resourceName := range sd {
+		changedResources = append(changedResources, resourceName)
+	}
+	return detector.DetectMissingIdentityCoverage(servicesDir, changedResources)
 }

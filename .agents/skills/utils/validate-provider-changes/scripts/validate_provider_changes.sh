@@ -359,20 +359,52 @@ run_version_checks() {
   local HAS_ERR=0
   local STDERR_FILE="$TARGET_DIFF_PROC/stderr.log"
 
-  # 1. Run breaking changes check
-  echo -e "\n${BLUE}=== Running Breaking Changes Check (${VERSION_UPPER}) ===${NC}"
+  # Run all 5 checks in a single diff-processor invocation
+  local RUN_ALL_ARGS=(run-all "$TARGET_DIFF_PROC/new")
+  local TESTS_LABEL="Missing Tests Check (${VERSION_UPPER})"
+  if [ "$EXHAUSTIVE" = true ]; then
+    RUN_ALL_ARGS+=(--exhaustive)
+    TESTS_LABEL="Missing Tests Check (${VERSION_UPPER}, --exhaustive)"
+  fi
+  if [ ${#CHANGED_SERVICES[@]} -gt 0 ]; then
+    local CHANGED_SERVICES_CSV
+    CHANGED_SERVICES_CSV=$(IFS=,; echo "${CHANGED_SERVICES[*]}")
+    RUN_ALL_ARGS+=(--changed-services="$CHANGED_SERVICES_CSV")
+  fi
+
+  echo -e "\n${BLUE}=== Running Diff-Processor Checks (${VERSION_UPPER}) ===${NC}"
   set +e
-  local BREAKING_OUTPUT
-  BREAKING_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" breaking-changes 2>"$STDERR_FILE")
-  local BREAKING_EXIT_CODE=$?
+  local RUN_ALL_OUTPUT
+  RUN_ALL_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" "${RUN_ALL_ARGS[@]}" 2>"$STDERR_FILE")
+  local RUN_ALL_EXIT_CODE=$?
   set -e
 
-  if [ $BREAKING_EXIT_CODE -ne 0 ]; then
-    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor breaking-changes failed:${NC}"
-    [ -n "$BREAKING_OUTPUT" ] && echo "$BREAKING_OUTPUT"
+  if [ $RUN_ALL_EXIT_CODE -ne 0 ]; then
+    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor run-all failed:${NC}"
+    [ -n "$RUN_ALL_OUTPUT" ] && echo "$RUN_ALL_OUTPUT"
     [ -s "$STDERR_FILE" ] && cat "$STDERR_FILE"
-    HAS_ERR=1
-  elif [ -n "$BREAKING_OUTPUT" ] && [ "$BREAKING_OUTPUT" != "[]" ] && [ "$BREAKING_OUTPUT" != "null" ]; then
+    return 1
+  fi
+
+  extract_json_field() {
+    local json="$1"
+    local field="$2"
+    if command -v jq &> /dev/null; then
+      echo "$json" | jq -c ".${field}" 2>/dev/null
+    else
+      python3 -c "
+import sys, json
+data = json.loads(sys.argv[1]) or {}
+print(json.dumps(data.get(sys.argv[2])))
+" "$json" "$field" 2>/dev/null
+    fi
+  }
+
+  # 1. Breaking changes check
+  echo -e "\n${BLUE}=== Running Breaking Changes Check (${VERSION_UPPER}) ===${NC}"
+  local BREAKING_OUTPUT
+  BREAKING_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "breakingChanges")
+  if [ -n "$BREAKING_OUTPUT" ] && [ "$BREAKING_OUTPUT" != "[]" ] && [ "$BREAKING_OUTPUT" != "null" ]; then
     echo -e "${RED}[${VERSION_UPPER}] Breaking changes detected!${NC}"
     pretty_print_json "$BREAKING_OUTPUT"
     HAS_ERR=1
@@ -380,28 +412,15 @@ run_version_checks() {
     echo -e "${GREEN}[${VERSION_UPPER}] No breaking changes detected!${NC}"
   fi
 
-  # 2. Run missing tests check
-  local TEST_ARGS=(detect-missing-tests)
-  local TESTS_LABEL="Missing Tests Check (${VERSION_UPPER})"
-  if [ "$EXHAUSTIVE" = true ]; then
-    TEST_ARGS+=(--exhaustive)
-    TESTS_LABEL="Missing Tests Check (${VERSION_UPPER}, --exhaustive)"
-  fi
-  TEST_ARGS+=("$TARGET_DIFF_PROC/new/google/services")
-
+  # 2. Missing tests check
   echo -e "\n${BLUE}=== Running ${TESTS_LABEL} ===${NC}"
-  set +e
   local TESTS_OUTPUT
-  TESTS_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" "${TEST_ARGS[@]}" 2>"$STDERR_FILE")
-  local TESTS_EXIT_CODE=$?
-  set -e
-
-  if [ $TESTS_EXIT_CODE -ne 0 ]; then
-    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor detect-missing-tests failed:${NC}"
-    [ -n "$TESTS_OUTPUT" ] && echo "$TESTS_OUTPUT"
-    [ -s "$STDERR_FILE" ] && cat "$STDERR_FILE"
-    HAS_ERR=1
-  elif [ -n "$TESTS_OUTPUT" ] && [ "$TESTS_OUTPUT" != "{}" ] && [ "$TESTS_OUTPUT" != "null" ]; then
+  if [ "$EXHAUSTIVE" = true ]; then
+    TESTS_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "exhaustiveMissingTests")
+  else
+    TESTS_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "missingTests")
+  fi
+  if [ -n "$TESTS_OUTPUT" ] && [ "$TESTS_OUTPUT" != "{}" ] && [ "$TESTS_OUTPUT" != "null" ]; then
     echo -e "${YELLOW}[${VERSION_UPPER}] Missing tests detected!${NC}"
     pretty_print_json "$TESTS_OUTPUT"
     HAS_ERR=1
@@ -409,25 +428,16 @@ run_version_checks() {
     echo -e "${GREEN}[${VERSION_UPPER}] No missing tests detected!${NC}"
   fi
 
-  # 3. Run unreadable tests check
+  # 3. Unreadable tests check
   echo -e "\n${BLUE}=== Running Unreadable Tests Check (${VERSION_UPPER}) ===${NC}"
   if [ ${#CHANGED_SERVICES[@]} -gt 0 ]; then
     echo -e "${BLUE}[${VERSION_UPPER}] Checking changed services: ${YELLOW}${CHANGED_SERVICES[*]}${NC}"
   else
     echo -e "${BLUE}[${VERSION_UPPER}] No changed services detected.${NC}"
   fi
-  set +e
   local UNREADABLE_OUTPUT
-  UNREADABLE_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" detect-unreadable-tests "$TARGET_DIFF_PROC/new/google/services" ${CHANGED_SERVICES[@]+"${CHANGED_SERVICES[@]}"} 2>"$STDERR_FILE")
-  local UNREADABLE_EXIT_CODE=$?
-  set -e
-
-  if [ $UNREADABLE_EXIT_CODE -ne 0 ]; then
-    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor detect-unreadable-tests failed:${NC}"
-    [ -n "$UNREADABLE_OUTPUT" ] && echo "$UNREADABLE_OUTPUT"
-    [ -s "$STDERR_FILE" ] && cat "$STDERR_FILE"
-    HAS_ERR=1
-  elif has_unreadable_tests "$UNREADABLE_OUTPUT"; then
+  UNREADABLE_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "unreadableTests")
+  if has_unreadable_tests "$UNREADABLE_OUTPUT"; then
     echo -e "${YELLOW}[${VERSION_UPPER}] Unreadable or stale unreadable tests detected!${NC}"
     pretty_print_json "$UNREADABLE_OUTPUT"
     HAS_ERR=1
@@ -435,20 +445,11 @@ run_version_checks() {
     echo -e "${GREEN}[${VERSION_UPPER}] No unreadable tests detected!${NC}"
   fi
 
-  # 4. Run missing documentation check
+  # 4. Missing documentation check
   echo -e "\n${BLUE}=== Running Missing Documentation Check (${VERSION_UPPER}) ===${NC}"
-  set +e
   local DOCS_OUTPUT
-  DOCS_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" detect-missing-docs "$TARGET_DIFF_PROC/new" 2>"$STDERR_FILE")
-  local DOCS_EXIT_CODE=$?
-  set -e
-
-  if [ $DOCS_EXIT_CODE -ne 0 ]; then
-    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor detect-missing-docs failed:${NC}"
-    [ -n "$DOCS_OUTPUT" ] && echo "$DOCS_OUTPUT"
-    [ -s "$STDERR_FILE" ] && cat "$STDERR_FILE"
-    HAS_ERR=1
-  elif has_missing_docs "$DOCS_OUTPUT"; then
+  DOCS_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "missingDocs")
+  if has_missing_docs "$DOCS_OUTPUT"; then
     echo -e "${YELLOW}[${VERSION_UPPER}] Missing documentation detected!${NC}"
     pretty_print_json "$DOCS_OUTPUT"
     HAS_ERR=1
@@ -456,20 +457,11 @@ run_version_checks() {
     echo -e "${GREEN}[${VERSION_UPPER}] No missing documentation detected!${NC}"
   fi
 
-  # 5. Run missing ResourceIdentity coverage check
+  # 5. Missing ResourceIdentity coverage check
   echo -e "\n${BLUE}=== Running Missing Identity Check (${VERSION_UPPER}) ===${NC}"
-  set +e
   local IDENTITY_OUTPUT
-  IDENTITY_OUTPUT=$("$TARGET_DIFF_PROC/bin/diff-processor" detect-missing-identity "$TARGET_DIFF_PROC/new/google/services" 2>"$STDERR_FILE")
-  local IDENTITY_EXIT_CODE=$?
-  set -e
-
-  if [ $IDENTITY_EXIT_CODE -ne 0 ]; then
-    echo -e "${RED}[${VERSION_UPPER}] Error: diff-processor detect-missing-identity failed:${NC}"
-    [ -n "$IDENTITY_OUTPUT" ] && echo "$IDENTITY_OUTPUT"
-    [ -s "$STDERR_FILE" ] && cat "$STDERR_FILE"
-    HAS_ERR=1
-  elif [ -n "$IDENTITY_OUTPUT" ] && [ "$IDENTITY_OUTPUT" != "{}" ] && [ "$IDENTITY_OUTPUT" != "null" ]; then
+  IDENTITY_OUTPUT=$(extract_json_field "$RUN_ALL_OUTPUT" "missingIdentity")
+  if [ -n "$IDENTITY_OUTPUT" ] && [ "$IDENTITY_OUTPUT" != "{}" ] && [ "$IDENTITY_OUTPUT" != "null" ]; then
     echo -e "${YELLOW}[${VERSION_UPPER}] Missing ResourceIdentity coverage detected!${NC}"
     pretty_print_json "$IDENTITY_OUTPUT"
     HAS_ERR=1

@@ -44,24 +44,30 @@ func newDetectUnreadableTestsCmd(rootOptions *rootOptions) *cobra.Command {
 }
 
 func (o *detectUnreadableTestsOptions) run(args []string) error {
-	servicesDir, services := args[0], args[1:]
+	report, err := detectUnreadableTests(args[0], args[1:], o.readServiceTests, o.knownTests)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(o.stdout).Encode(report); err != nil {
+		return fmt.Errorf("error encoding json: %w", err)
+	}
+	return nil
+}
+
+func detectUnreadableTests(servicesDir string, services []string, readFn func(string) ([]string, map[string]error, error), knownTests []string) (detector.UnreadableTestsReport, error) {
 	var allTestNames []string
 	allErrs := make(map[string]error)
 	for _, service := range services {
-		testNames, errs, err := o.readServiceTests(filepath.Join(servicesDir, service))
+		testNames, errs, err := readFn(filepath.Join(servicesDir, service))
 		if err != nil {
-			return fmt.Errorf("error reading tests for service %s: %w", service, err)
+			return detector.UnreadableTestsReport{}, fmt.Errorf("error reading tests for service %s: %w", service, err)
 		}
 		allTestNames = append(allTestNames, testNames...)
 		for name, err := range errs {
 			allErrs[name] = err
 		}
 	}
-	report := detector.DetectUnreadableTests(allTestNames, allErrs, o.knownTests)
-	if err := json.NewEncoder(o.stdout).Encode(report); err != nil {
-		return fmt.Errorf("error encoding json: %w", err)
-	}
-	return nil
+	return detector.DetectUnreadableTests(allTestNames, allErrs, knownTests), nil
 }
 
 // Read the acceptance tests in a service directory, returning the names of the

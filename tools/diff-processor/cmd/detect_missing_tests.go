@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
 
 	newProvider "google/provider/new/google/provider"
 
@@ -31,13 +34,11 @@ type detectMissingTestsOptions struct {
 
 func newDetectMissingTestsCmd(rootOptions *rootOptions) *cobra.Command {
 	o := &detectMissingTestsOptions{
-		rootOptions: rootOptions,
-		computeSchemaDiff: func() diff.SchemaDiff {
-			return schemaDiff
-		},
-		resourceMap: newProvider.ResourceMap,
-		stdout:      os.Stdout,
-		format:      "json",
+		rootOptions:       rootOptions,
+		computeSchemaDiff: getSchemaDiff,
+		resourceMap:       newProvider.ResourceMap,
+		stdout:            os.Stdout,
+		format:            "json",
 	}
 	cmd := &cobra.Command{
 		Use:   "detect-missing-tests SERVICES_DIR",
@@ -56,12 +57,11 @@ func newDetectMissingTestsCmd(rootOptions *rootOptions) *cobra.Command {
 }
 
 func (o *detectMissingTestsOptions) run(args []string) error {
-	allTests, errs := reader.ReadAllTests(args[0])
+	sd := o.computeSchemaDiff()
+	allTests, errs := readTestsForSchemaDiff(args[0], sd)
 	for path, err := range errs {
 		log.Printf("error reading path: %s, err: %v", path, err)
 	}
-
-	sd := o.computeSchemaDiff()
 
 	if o.exhaustive {
 		if o.format != "" && o.format != "json" && o.format != "markdown" {
@@ -96,4 +96,65 @@ func (o *detectMissingTestsOptions) run(args []string) error {
 		return fmt.Errorf("error encoding json: %w", err)
 	}
 	return nil
+}
+
+// readTestsForSchemaDiff scopes AST parsing to service subdirectories whose
+// *_test.go files reference at least one resource present in sd.
+func readTestsForSchemaDiff(servicesDir string, sd diff.SchemaDiff) ([]*reader.Test, map[string]error) {
+	if len(sd) == 0 {
+		return nil, nil
+	}
+	services, err := servicesForSchemaDiff(servicesDir, sd)
+	if err != nil {
+		return nil, map[string]error{servicesDir: err}
+	}
+	if len(services) == 0 {
+		return nil, nil
+	}
+	return reader.ReadTestsForServices(servicesDir, services)
+}
+
+func servicesForSchemaDiff(servicesDir string, sd diff.SchemaDiff) ([]string, error) {
+	dirs, err := os.ReadDir(servicesDir)
+	if err != nil {
+		return nil, err
+	}
+	resourcePatterns := make([][]byte, 0, len(sd))
+	for resourceName := range sd {
+		resourcePatterns = append(resourcePatterns, []byte(resourceName))
+	}
+	var services []string
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		servicePath := filepath.Join(servicesDir, dir.Name())
+		files, err := os.ReadDir(servicePath)
+		if err != nil {
+			return nil, err
+		}
+		if serviceMentionsAnyResource(servicePath, files, resourcePatterns) {
+			services = append(services, dir.Name())
+		}
+	}
+	return services, nil
+}
+
+func serviceMentionsAnyResource(servicePath string, files []os.DirEntry, resourcePatterns [][]byte) bool {
+	for _, file := range files {
+		if !strings.HasSuffix(file.Name(), "_test.go") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(servicePath, file.Name()))
+		if err != nil {
+			// Let ReadTestsForServices surface file read errors if needed.
+			return true
+		}
+		for _, pattern := range resourcePatterns {
+			if bytes.Contains(content, pattern) {
+				return true
+			}
+		}
+	}
+	return false
 }

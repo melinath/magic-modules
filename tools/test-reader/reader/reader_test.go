@@ -932,3 +932,57 @@ func TestAccConfigPlanChecks(t *testing.T) {
 		t.Errorf("PlanChecks = %#v, want %#v", tests[0].PlanChecks, wantPlanChecks)
 	}
 }
+
+func TestReadTestsForServices(t *testing.T) {
+	servicesDir := t.TempDir()
+	svcA := filepath.Join(servicesDir, "svc_a")
+	svcB := filepath.Join(servicesDir, "svc_b")
+	if err := os.MkdirAll(svcA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(svcB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTest := func(dir, name, res string) {
+		t.Helper()
+		src := `package test
+import (
+	"testing"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-provider-google-beta/google-beta/acctest"
+)
+func ` + name + `(t *testing.T) {
+	acctest.VcrTest(t, resource.TestCase{
+		Steps: []resource.TestStep{{
+			Config: ` + "`" + `
+resource "` + res + `" "default" {
+  name = "val"
+}
+` + "`" + `,
+		}},
+	})
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, name+"_test.go"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTest(svcA, "TestAccSvcA", "google_svc_a")
+	writeTest(svcB, "TestAccSvcB", "google_svc_b")
+
+	tests, errs := ReadTestsForServices(servicesDir, []string{"svc_a", "missing_svc"})
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if len(tests) != 1 || tests[0].Name != "TestAccSvcA" {
+		t.Fatalf("expected only TestAccSvcA, got %#v", tests)
+	}
+
+	emptyTests, errs := ReadTestsForServices(servicesDir, nil)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors for empty services: %v", errs)
+	}
+	if len(emptyTests) != 0 {
+		t.Fatalf("expected 0 tests for empty services, got %d", len(emptyTests))
+	}
+}

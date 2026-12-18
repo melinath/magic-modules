@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"sync"
 
 	"github.com/GoogleCloudPlatform/magic-modules/tools/diff-processor/diff"
 	"github.com/spf13/cobra"
@@ -16,7 +17,17 @@ import (
 
 const schemaDiffDesc = `Return a simple summary of the schema diff for this build.`
 
-var schemaDiff = diff.ComputeSchemaDiff(oldProvider.ResourceMap(), newProvider.ResourceMap())
+var (
+	schemaDiff     diff.SchemaDiff
+	schemaDiffOnce sync.Once
+)
+
+func getSchemaDiff() diff.SchemaDiff {
+	schemaDiffOnce.Do(func() {
+		schemaDiff = diff.ComputeSchemaDiff(oldProvider.ResourceMap(), newProvider.ResourceMap())
+	})
+	return schemaDiff
+}
 
 type simpleSchemaDiff struct {
 	AddedResources, ModifiedResources, RemovedResources []string
@@ -30,11 +41,9 @@ type schemaDiffOptions struct {
 
 func newSchemaDiffCmd(rootOptions *rootOptions) *cobra.Command {
 	o := &schemaDiffOptions{
-		rootOptions: rootOptions,
-		computeSchemaDiff: func() diff.SchemaDiff {
-			return schemaDiff
-		},
-		stdout: os.Stdout,
+		rootOptions:       rootOptions,
+		computeSchemaDiff: getSchemaDiff,
+		stdout:            os.Stdout,
 	}
 	cmd := &cobra.Command{
 		Use:   "schema-diff",

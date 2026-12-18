@@ -23,11 +23,9 @@ type breakingChangesOptions struct {
 
 func newBreakingChangesCmd(rootOptions *rootOptions) *cobra.Command {
 	o := &breakingChangesOptions{
-		rootOptions: rootOptions,
-		computeSchemaDiff: func() diff.SchemaDiff {
-			return schemaDiff
-		},
-		stdout: os.Stdout,
+		rootOptions:       rootOptions,
+		computeSchemaDiff: getSchemaDiff,
+		stdout:            os.Stdout,
 	}
 	cmd := &cobra.Command{
 		Use:   "breaking-changes",
@@ -40,13 +38,17 @@ func newBreakingChangesCmd(rootOptions *rootOptions) *cobra.Command {
 	return cmd
 }
 func (o *breakingChangesOptions) run() error {
-	schemaDiff := o.computeSchemaDiff()
-	breakingChanges := breaking_changes.ComputeBreakingChanges(schemaDiff)
-	sort.Slice(breakingChanges, func(i, j int) bool {
-		return breakingChanges[i].Message < breakingChanges[j].Message
-	})
+	breakingChanges := computeBreakingChanges(o.computeSchemaDiff())
 	if err := json.NewEncoder(o.stdout).Encode(breakingChanges); err != nil {
 		return fmt.Errorf("error encoding json: %w", err)
 	}
 	return nil
+}
+
+func computeBreakingChanges(sd diff.SchemaDiff) []breaking_changes.BreakingChange {
+	breakingChanges := breaking_changes.ComputeBreakingChanges(sd)
+	sort.Slice(breakingChanges, func(i, j int) bool {
+		return breakingChanges[i].Message < breakingChanges[j].Message
+	})
+	return breakingChanges
 }
